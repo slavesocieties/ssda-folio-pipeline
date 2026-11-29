@@ -213,6 +213,27 @@ class FolioPipeline:
                     folio.source_size = [int(orig_w), int(orig_h)]
                     res.folios.append(folio)
 
+            # Cross-check: both sides of a two-folio spread were photographed
+            # in one shot, so they must share orientation. The 4-way head's
+            # documented 0-vs-180 blind spot ("near coin-flip, SOMETIMES
+            # CONFIDENTLY WRONG") can flip one side independently of the
+            # other with neither side's confidence dropping low enough to
+            # trigger low_orientation_conf -- discovered on the real corpus
+            # via an auto-verify sibling-consistency audit: ~180 source
+            # images shipped with one side upright and the other genuinely
+            # upside-down, invisible to every existing flag. Flag-only (never
+            # auto-rotate): unlike the spine/count cross-check, we have no
+            # validated signal for WHICH side is wrong, and the earlier OCR
+            # auto-flip experiment showed a confident wrong override is worse
+            # than a flagged one -- same reasoning applies here.
+            if len(res.folios) == 2:
+                ra, rb = res.folios[0].rotation_deg, res.folios[1].rotation_deg
+                if _sibling_rotation_mismatch(ra, rb):
+                    for f in res.folios:
+                        if "sibling_orientation_mismatch" not in f.review_reasons:
+                            f.review_reasons.append("sibling_orientation_mismatch")
+                            f.needs_review = True
+
             if not res.folios:
                 res.error = "no_valid_folio"
             return res
@@ -612,6 +633,26 @@ class FolioPipeline:
         if tasks:
             await asyncio.gather(*tasks)
         return stats
+
+
+def _sibling_rotation_mismatch(ra: float, rb: float, tol_deg: float = 35.0) -> bool:
+    """True if two sibling folios' total rotation disagrees by more than
+    independent per-side fine-skew noise can explain.
+
+    Each side's deskew is bounded to +/- skew_max_deg (15 by default,
+    PipelineConfig.geom) and applied independently per side, so two
+    genuinely upright, correctly-split sides of the same photographed spread
+    can legitimately differ by up to ~2*skew_max_deg (~30deg) with zero real
+    defect. No exception is made for a ~180deg offset: two independent small
+    skew corrections cannot produce that by chance, so a near-180
+    disagreement is exactly the genuine one-side-flipped defect this check
+    exists to catch. (Mirrors tools/auto_verify.py's audit-time check, which
+    is what surfaced this failure mode on the real corpus in the first
+    place -- kept in sync deliberately so the two never drift apart.)
+    """
+    d = (ra - rb) % 360.0
+    d = min(d, 360.0 - d)
+    return d > tol_deg
 
 
 def _halve_box(b: PageBox) -> List[PageBox]:

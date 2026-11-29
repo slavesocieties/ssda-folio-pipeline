@@ -36,13 +36,29 @@ import cv2
 import numpy as np
 
 
-def _rotation_mismatch(ra: float, rb: float, tol_deg: float = 15.0) -> bool:
-    """True if two sibling rotations disagree by something other than shared
-    skew -- i.e. neither (ra - rb) nor (ra - rb - 180) is near 0 mod 360."""
+def _rotation_mismatch(ra: float, rb: float, tol_deg: float = 35.0) -> bool:
+    """True if two sibling rotations disagree by more than independent
+    per-side fine-skew noise can explain.
+
+    Each side's deskew is bounded to +/- skew_max_deg (15 by default,
+    folio/config.py), applied independently per side -- so two genuinely
+    upright, correctly-split sides of the same photographed spread can
+    legitimately differ by up to ~2*skew_max_deg (~30deg) with zero real
+    defect. Confirmed directly on the corpus: raising this from an initial
+    15deg (which flagged several of these as "mismatches") to 35deg, every
+    one of the newly-cleared cases was visually verified both sides upright
+    and correctly oriented -- the first threshold was simply tighter than
+    the pipeline's own designed skew tolerance allows.
+
+    No special-case exception for a ~180deg offset (an earlier version
+    excused that as "possibly shared skew" -- it is not: two independent
+    +/-15deg skew corrections cannot produce a ~180deg gap by chance, so a
+    real near-180 disagreement is exactly the genuine one-side-flipped
+    defect this check exists to catch, and should never be excused).
+    """
     d = (ra - rb) % 360.0
     d = min(d, 360.0 - d)
-    d180 = abs(d - 180.0)
-    return d > tol_deg and d180 > tol_deg
+    return d > tol_deg
 
 
 def verify(out_dir: Path, min_side_px: int = 300,
