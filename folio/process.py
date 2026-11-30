@@ -293,22 +293,47 @@ def _ensure_dirs(out: Path) -> None:
         (out / sub).mkdir(parents=True, exist_ok=True)
 
 
+def _row_from_sidecar(stem: str, data: dict) -> List[dict]:
+    """Reconstruct this image's manifest row(s) from its sidecar JSON -- the
+    exact shape write_image_result's live _row() produces, just read back
+    from disk instead of carried in memory."""
+    rows = []
+    for f in data.get("folios", []):
+        sfx = f"-{f['label']}" if f.get("label") else ""
+        rows.append({
+            "source": data["source_key"], "folio": f"{stem}{sfx}.jpg",
+            "page_count": data["page_count"], "count_conf": round(data["count_conf"], 3),
+            "pre_rotation_k": data["pre_rotation_k"],
+            "rotation_deg": round(f["rotation_deg"], 2),
+            "orient_conf": round(f["orientation_conf"], 3),
+            "text_frac": round(f["text_frac"], 4), "is_blank": f["is_blank"],
+            "needs_review": f["needs_review"], "review_reasons": ";".join(f["review_reasons"]),
+        })
+    return rows
+
+
 def write_manifest(out: Path, stats: RunStats, merge: bool = False) -> None:
-    """Write manifest.csv. ``merge=True`` (used by --resume) folds in any
-    existing manifest.csv's rows for sources NOT in this run's stats first --
-    otherwise a resumed run whose job only covers the not-yet-done images
-    would overwrite the file down to just its own slice, discarding every
-    earlier resumed invocation's rows even though their crops/sidecars are
-    still on disk (confirmed happening in practice across a long, repeatedly
-    interrupted run: the final manifest only reflected the last invocation)."""
-    rows = list(stats.manifest)
-    if merge:
-        existing_path = out / "manifest.csv"
-        if existing_path.exists():
-            with open(existing_path, newline="", encoding="utf-8") as fh:
-                existing = list(csv.DictReader(fh))
-            new_sources = {r["source"] for r in rows}
-            rows = [r for r in existing if r["source"] not in new_sources] + rows
+    """Write manifest.csv by rebuilding it from every sidecar JSON on disk,
+    not from this invocation's in-memory ``stats.manifest``.
+
+    Why: a sidecar is written incrementally, per image, as soon as that
+    image finishes (write_image_result) -- but manifest.csv used to be
+    written only ONCE, at the very end of the whole run. On a --resume'd
+    run that gets interrupted again before reaching that final write (which
+    happened repeatedly in practice, across many resumed invocations of one
+    long run), that invocation's images have sidecars/crops safely on disk
+    but their rows were NEVER captured anywhere -- not in that invocation's
+    own manifest.csv (never written) and so not carried forward by any
+    later merge either. Rebuilding from the sidecars that actually exist is
+    the only way to guarantee manifest.csv reflects everything that was
+    really processed, regardless of how many times the run was interrupted.
+    ``merge``/``stats`` stay as parameters for call-site stability but no
+    longer change the result -- sidecars are always the source of truth.
+    """
+    rows = []
+    for sc in sorted((out / "sidecars").glob("*.json")):
+        data = json.loads(sc.read_text())
+        rows.extend(_row_from_sidecar(sc.stem, data))
     with open(out / "manifest.csv", "w", newline="") as fh:
         wtr = csv.DictWriter(fh, fieldnames=MANIFEST_FIELDS)
         wtr.writeheader()

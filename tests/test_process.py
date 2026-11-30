@@ -123,6 +123,40 @@ def test_resumed_run_merges_manifest_instead_of_overwriting(tmp_path, monkeypatc
     assert sources == {"a.jpg", "b.jpg"}   # both rows present, not just this run's
 
 
+def test_manifest_includes_images_from_an_invocation_that_never_finished(tmp_path, monkeypatch):
+    """The deeper version of the bug above: an invocation that gets killed
+    mid-run never reaches its own write_manifest call at all (that happened
+    repeatedly in practice across one long, many-times-interrupted run) --
+    its images' sidecars/crops land on disk, but a naive resume-merge (which
+    only folds together what EACH invocation's own manifest.csv captured)
+    never sees rows that were never written anywhere. Simulates that by
+    writing a sidecar/crop directly (as write_image_result would) WITHOUT
+    ever calling write_manifest, then confirms a normal run_local
+    afterwards still produces a complete manifest -- because it's rebuilt
+    from every sidecar on disk, not from any prior manifest.csv content."""
+    monkeypatch.setattr(P, "find_legacy_weights", lambda *a, **k: None)
+    for name in ("a", "b", "c"):
+        cv2.imwrite(str(tmp_path / f"{name}.jpg"), _make_page())
+    out = tmp_path / "out"
+    P._ensure_dirs(out)
+
+    # "a" processed by a run that got killed before reaching write_manifest:
+    # sidecar/crop exist, manifest.csv does not.
+    cfg = P.make_config(device="cpu")
+    pipe, _ = P.build_pipeline(cfg, None, prepass=True)
+    img = cv2.imread(str(tmp_path / "a.jpg"))
+    res = pipe.process_image("a.jpg", img)
+    stub_stats = P.RunStats()
+    P.write_image_result(out, "a.jpg", "a", res, stub_stats, enhance=False)
+    assert not (out / "manifest.csv").exists()          # confirms the simulated gap
+
+    # a later, normal (non-resumed) run only covering "b" and "c"
+    stats, _ = P.run_local([tmp_path / "b.jpg", tmp_path / "c.jpg"], out,
+                           device="cpu", legacy=None, tight_crop=False)
+    sources = {r["source"] for r in csv.DictReader(open(out / "manifest.csv"))}
+    assert sources == {"a.jpg", "b.jpg", "c.jpg"}        # "a" is not lost
+
+
 def test_run_local_classical_end_to_end(tmp_path, monkeypatch):
     """A whole local run on a synthetic page produces a crop, sidecar, manifest.
     Force classical (no weights) so the test is hermetic on any machine."""
