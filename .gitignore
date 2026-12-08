@@ -18,6 +18,13 @@ out/
 *.log
 .DS_Store
 
+# local secrets
+.env
+
+# large local QA image pulls / generated training datasets
+qa_samples/
+data/
+
 # PyInstaller packaging build artifacts
 packaging/build_venv/
 packaging/dist/
